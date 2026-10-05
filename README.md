@@ -70,6 +70,10 @@ common slip and silently failing to join is the worse outcome. The **×** beside
 leaves the channel, or closes the conversation; closing one sends nothing and loses
 nothing. A number on a tab counts what has arrived there since you last looked at it.
 
+Messages carrying mIRC formatting are drawn with it: colours, bold, italic, underline and
+the rest. Search bots use colour to pick out pack numbers and sizes, so it is worth keeping.
+The terminal UI strips it instead, and so does the log file.
+
 A private message arriving on a connection you are not looking at puts a count on that
 connection's tab, and raises a desktop notification if the window is not focused. Only
 conversations are counted there — channel chatter would light it permanently and tell you

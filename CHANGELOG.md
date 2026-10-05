@@ -4,6 +4,20 @@ Notable changes to fastxdcc. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Fixed
+
+- **mIRC formatting codes are no longer shown as litter.** A coloured message
+  arrived as `0,1 2 15results found out of 797255`: the control character that
+  introduces a colour is invisible, so only its arguments were left on screen.
+  The desktop log now draws the formatting — colours, bold, italic, underline,
+  strikethrough and reverse video — which is worth doing because search bots on
+  pack networks colour their output meaningfully. The terminal UI and the log
+  file strip it instead, since both are plain text. Codes from the extended
+  256-colour palette are parsed so their digits never leak, but are drawn in the
+  default colour rather than guessed at.
+
 ## 0.3.0 — 2026-10-05
 
 A server tab used to show one undivided log for everything that happened on

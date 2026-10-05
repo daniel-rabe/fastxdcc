@@ -113,6 +113,15 @@ const firstSession = {
       text: '[packbot #7] Resuming Some.Show.S01E01.1080p.WEB-DL.mkv at 912261120 bytes',
     },
     { at: now - 8_000, level: 'self', source: '#packs', text: '<yournick> thanks!' },
+    {
+      at: now - 8_500,
+      level: 'irc',
+      source: '#packs',
+      // A real search bot's reply, colour codes and all.
+      text:
+        '-[EWG]-L0VE- 0,1 2 15results found out of 797255 ' +
+        '4bold red plain underlined',
+    },
     { at: now - 7_000, level: 'irc', source: 'packbot', text: '<packbot> slot free, go ahead' },
     {
       at: now - 6_000,

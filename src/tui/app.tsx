@@ -13,6 +13,7 @@ import {
   progressBar,
 } from './format.js';
 import { useThrottledStore } from './useThrottledStore.js';
+import { stripFormatting } from '../irc/formatting.js';
 
 const STATE_COLOR: Record<ItemState, string> = {
   waiting: 'gray',
@@ -138,7 +139,9 @@ function LogPane({
         <Text key={`${line.at}-${index}`} wrap="truncate-end">
           <Text color="gray">{formatClock(line.at)} </Text>
           <Text color="blue">{ellipsize(line.source, 12).padEnd(12)} </Text>
-          <Text color={LEVEL_COLOR[line.level]}>{line.text}</Text>
+          {/* Colour codes are stripped rather than drawn: the pane already colours a line
+              by its kind, and a bot's own palette would fight that for the same cells. */}
+          <Text color={LEVEL_COLOR[line.level]}>{stripFormatting(line.text)}</Text>
         </Text>
       ))}
     </Box>

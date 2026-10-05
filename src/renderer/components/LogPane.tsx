@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import type { LogSnapshot } from '../../app/snapshot.js';
 import { formatClock } from '../../tui/format.js';
 import { ALL_VIEW, SERVER_VIEW, isFixedView, type LogView } from '../logView.js';
+import { hasFormatting, parseFormatting } from '../../irc/formatting.js';
 
 interface Props {
   lines: LogSnapshot[];
@@ -13,6 +14,44 @@ function emptyHint(view: LogView): string {
   if (view === SERVER_VIEW) return 'No server messages yet.';
   if (view === ALL_VIEW) return 'Nothing logged yet.';
   return `Nothing said in ${view} yet. Type below to send a message.`;
+}
+
+/**
+ * Draw a message, honouring any mIRC colours and styling it carries.
+ *
+ * Plain lines — which is most of them — skip the parser and render as a bare string, so
+ * the pane is not rebuilding span trees for log output that has no formatting at all.
+ */
+function Message({ text }: { text: string }): React.ReactElement {
+  if (!hasFormatting(text)) return <>{text}</>;
+  return (
+    <>
+      {parseFormatting(text).map((span, index) => (
+        <span
+          key={index}
+          style={{
+            ...(span.color ? { color: span.color } : {}),
+            ...(span.background ? { background: span.background } : {}),
+            ...(span.bold ? { fontWeight: 700 } : {}),
+            ...(span.italic ? { fontStyle: 'italic' } : {}),
+            ...(span.monospace ? { fontFamily: 'var(--mono)' } : {}),
+            ...(span.underline || span.strikethrough
+              ? {
+                  textDecoration: [
+                    span.underline ? 'underline' : '',
+                    span.strikethrough ? 'line-through' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' '),
+                }
+              : {}),
+          }}
+        >
+          {span.text}
+        </span>
+      ))}
+    </>
+  );
 }
 
 export function LogPane({ lines, view = ALL_VIEW }: Props): React.ReactElement {
@@ -54,7 +93,9 @@ export function LogPane({ lines, view = ALL_VIEW }: Props): React.ReactElement {
                 {line.source}
               </span>
             ) : null}
-            <span className="msg">{line.text}</span>
+            <span className="msg">
+              <Message text={line.text} />
+            </span>
           </div>
         ))
       )}

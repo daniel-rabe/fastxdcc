@@ -9,6 +9,7 @@ import { TransferManager, type QueueItem } from '../dcc/manager.js';
 import { IrcClient } from '../irc/client.js';
 import { normaliseChannels, parseGetSpec, type Config } from '../config.js';
 import { Store, isChannelSource } from './store.js';
+import { stripFormatting } from '../irc/formatting.js';
 
 /**
  * Network services, which notice everyone on sight and are not having a conversation.
@@ -98,7 +99,10 @@ export class Session {
 
   private write(level: Parameters<Store['log']>[0], source: string, text: string): void {
     this.store.log(level, source, text);
-    this.logStream?.write(`${new Date().toISOString()} [${source}] ${text}\n`);
+    // The log file is plain text, so colour codes would only be litter in it.
+    this.logStream?.write(
+      `${new Date().toISOString()} [${source}] ${stripFormatting(text)}\n`,
+    );
   }
 
   private wire(): void {
