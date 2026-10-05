@@ -84,7 +84,11 @@ let whisperAlertsShown = 0;
  * count already say so, and a desktop notification on top of that is just noise.
  */
 function alertPrivateMessage(sessionId: string, nick: string, text: string): void {
-  if (!window || window.isDestroyed() || window.isFocused()) return;
+  if (!window || window.isDestroyed()) return;
+  // Focus alone is not enough to decide this. A minimised window reports itself focused
+  // on some Windows setups, and minimised is precisely when a notification is most wanted
+  // — so anything the user cannot currently read counts as away.
+  if (window.isVisible() && !window.isMinimized() && window.isFocused()) return;
   if (!Notification.isSupported()) return;
 
   const key = `${sessionId}\u0000${nick.toLowerCase()}`;
@@ -703,14 +707,16 @@ async function smokeCheckWhisper(): Promise<Record<string, string>> {
     // happened to be on screen.
     window!.minimize();
     await new Promise((resolve) => setTimeout(resolve, 500));
-    const wasFocused = window!.isFocused();
+    // The same notion of "away" the alert itself uses, so the check cannot disagree with
+    // the thing it is checking.
+    const wasReadable = window!.isVisible() && !window!.isMinimized() && window!.isFocused();
     socket?.write(`:offscreen!u@h PRIVMSG ${nick} :you were away\r\n`);
     await new Promise((resolve) => setTimeout(resolve, 800));
     out.notifiesWhenUnfocused =
       whisperAlertsShown > alertsBefore
         ? 'ok'
-        : wasFocused
-          ? 'inconclusive: the window kept focus, so no alert was due'
+        : wasReadable
+          ? 'inconclusive: the window stayed readable, so no alert was due'
           : 'no desktop notification was raised';
     window!.restore();
     window!.focus();
