@@ -56,6 +56,8 @@ export async function startActiveSender(
   };
 
   const server = net.createServer((socket) => {
+    // A cancelled transfer resets the connection, which is not a fault of the test.
+    socket.on('error', () => {});
     collectAcks(socket, acks);
     void streamTo(socket, payload, handle, chunkSize, chunkDelayMs).then(resolveDone, resolveDone);
   });
