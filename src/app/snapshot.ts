@@ -7,6 +7,7 @@
  */
 
 import type { ItemState, QueueItem } from '../dcc/manager.js';
+import type { AuthState } from '../irc/client.js';
 import type { LogLevel, LogLine } from './store.js';
 import type { Session } from './session.js';
 
@@ -58,6 +59,10 @@ export interface SessionSnapshot {
   connection: string;
   network: string;
   nick: string;
+  auth: AuthState;
+  authReason?: string;
+  /** Offer to log in: NickServ says the nick is registered. */
+  loginWanted: boolean;
   /** Joined channels, in the order they were joined. */
   channels: ViewSnapshot[];
   /** Nicks with a private message view open, in the order they were opened. */
@@ -113,6 +118,9 @@ export function snapshotSession(session: Session, id: string, logLines = 500): S
     connection: store.state.connection,
     network: store.state.network,
     nick: store.state.nick,
+    auth: store.state.auth,
+    ...(store.state.authReason ? { authReason: store.state.authReason } : {}),
+    loginWanted: store.state.loginWanted,
     channels: store.state.channels.map((name) => {
       const view: ViewSnapshot = { name, activity: store.activityFor(name) };
       const topic = store.state.topics[name];

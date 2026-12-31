@@ -6,6 +6,8 @@
  * the bottleneck. Writers bump a revision counter; the UI samples on a timer.
  */
 
+import type { AuthState } from '../irc/client.js';
+
 export type LogLevel = 'info' | 'error' | 'irc' | 'bot' | 'self';
 
 export interface LogLine {
@@ -18,6 +20,11 @@ export interface LogLine {
 
 export interface UiState {
   connection: string;
+  /** Whether we are logged in to an account, and if that failed, why. */
+  auth: AuthState;
+  authReason?: string;
+  /** NickServ says the nick is registered and there is no login to answer with. */
+  loginWanted: boolean;
   network: string;
   nick: string;
   channels: string[];
@@ -61,6 +68,8 @@ export class Store {
 
   state: UiState = {
     connection: 'disconnected',
+    auth: 'none',
+    loginWanted: false,
     network: '',
     nick: '',
     channels: [],

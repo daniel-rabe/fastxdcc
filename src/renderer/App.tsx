@@ -2,10 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppSnapshot, SessionSnapshot, ViewSnapshot } from '../app/snapshot.js';
 import type { BrowserState } from '../electron/browserView.js';
 import type { TabId } from '../electron/ipc.js';
-import { BROWSE_TAB } from '../electron/ipc.js';
+import { BROWSE_TAB, type PasswordRequest } from '../electron/ipc.js';
 import type { DraftConfig } from '../app/configFile.js';
+import type { LoginView } from '../app/logins.js';
 import { api, bridgeAvailable, BRIDGE_MISSING, unwrap } from './api.js';
 import { BrowserTab } from './components/BrowserTab.js';
+import { LoginDialog } from './components/LoginDialog.js';
+import { PasswordPrompt } from './components/PasswordPrompt.js';
 import { SettingsDialog } from './components/SettingsDialog.js';
 import { TransfersTab } from './components/TransfersTab.js';
 import { tabLabels } from './tabLabel.js';
@@ -39,6 +42,14 @@ function StatusPill({ connection }: { connection: string }): React.ReactElement 
   );
 }
 
+/** What the login pill says. Nothing at all when there is no login to speak of. */
+const AUTH_LABELS: Partial<Record<SessionSnapshot['auth'], string>> = {
+  pending: 'logging in',
+  ok: 'logged in',
+  failed: 'not logged in',
+  unconfirmed: 'login not confirmed',
+};
+
 export function App(): React.ReactElement {
   const [snapshot, setSnapshot] = useState<AppSnapshot>();
   const [browserState, setBrowserState] = useState<BrowserState>(EMPTY_BROWSER);
@@ -47,6 +58,14 @@ export function App(): React.ReactElement {
   const [configPath, setConfigPath] = useState('');
   const [showSettings, setShowSettings] = useState(false);
   const [notice, setNotice] = useState<Notice>();
+  const [logins, setLogins] = useState<LoginView[]>([]);
+  const [loginDialog, setLoginDialog] = useState<{
+    saved?: LoginView;
+    preset?: { host: string; nick: string };
+  }>();
+  const [passwordRequests, setPasswordRequests] = useState<PasswordRequest[]>([]);
+  /** Connections whose failed login the user has read about and dismissed. */
+  const [readFailures, setReadFailures] = useState<ReadonlySet<string>>(new Set());
   /** The conversation open on each connection, kept here so a tab switch does not lose it. */
   const [viewBySession, setViewBySession] = useState<Record<string, LogView>>({});
   /** What each view stood at when it was last read, across every connection. */
@@ -98,6 +117,9 @@ export function App(): React.ReactElement {
     })();
   }, []);
 
+  /** A dialog is open, which the page would otherwise be drawn on top of. */
+  const covered = showSettings || loginDialog !== undefined || passwordRequests.length > 0;
+
   /*
    * Show or hide the page.
    *
@@ -107,8 +129,8 @@ export function App(): React.ReactElement {
    * App is mounted for the whole session, so it can always have the last word.
    */
   useEffect(() => {
-    void api.browserSetVisible(tab === BROWSE_TAB && !showSettings);
-  }, [tab, showSettings]);
+    void api.browserSetVisible(tab === BROWSE_TAB && !covered);
+  }, [tab, covered]);
 
   // A tab can disappear from under us when its connection is closed.
   useEffect(() => {
@@ -133,6 +155,43 @@ export function App(): React.ReactElement {
     [],
   );
 
+  const loadLogins = useCallback(
+    () => run(async () => setLogins(await unwrap(api.listLogins()))),
+    [run],
+  );
+
+  useEffect(
+    () =>
+      api.onPasswordRequest((request) => setPasswordRequests((current) => [...current, request])),
+    [],
+  );
+
+  // A new attempt that fails is worth telling about again.
+  useEffect(() => {
+    setReadFailures((current) => {
+      const still = [...current].filter(
+        (id) => sessions.find((session) => session.id === id)?.auth === 'failed',
+      );
+      return still.length === current.size ? current : new Set(still);
+    });
+  }, [sessions]);
+
+  const passwordRequest = passwordRequests[0];
+  const answerPassword = (password: string | null) => {
+    if (!passwordRequest) return;
+    setPasswordRequests((current) => current.slice(1));
+    void run(() => unwrap(api.answerPassword({ id: passwordRequest.id, password })));
+  };
+
+  /** Open the login dialog for a connection, on its saved login if it has one. */
+  const editLoginOf = (session: SessionSnapshot) =>
+    void run(async () => {
+      const known = await unwrap(api.listLogins());
+      setLogins(known);
+      const saved = known.find((one) => one.host.toLowerCase() === session.label.toLowerCase());
+      setLoginDialog(saved ? { saved } : { preset: { host: session.label, nick: session.nick } });
+    });
+
   const configuredHost = config?.network.host
     ? `${config.network.host}:${config.network.port}`
     : '';
@@ -153,6 +212,11 @@ export function App(): React.ReactElement {
         {active ? (
           <>
             <StatusPill connection={active.connection} />
+            {active.connection === 'registered' && AUTH_LABELS[active.auth] ? (
+              <span className={`pill auth ${active.auth}`} title={active.authReason}>
+                {AUTH_LABELS[active.auth]}
+              </span>
+            ) : null}
             <span className="where">{active.network}</span>
             {active.nick ? <span className="where">as {active.nick}</span> : null}
             {active.channels.length ? (
@@ -193,7 +257,14 @@ export function App(): React.ReactElement {
         <button onClick={() => void run(() => unwrap(api.openDir()))} title={snapshot?.downloadDir}>
           Open folder
         </button>
-        <button onClick={() => setShowSettings(true)}>Settings</button>
+        <button
+          onClick={() => {
+            void loadLogins();
+            setShowSettings(true);
+          }}
+        >
+          Settings
+        </button>
       </div>
 
       <div className="tabbar">
@@ -253,6 +324,37 @@ export function App(): React.ReactElement {
         </div>
       ) : null}
 
+      {active?.auth === 'failed' && !readFailures.has(active.id) ? (
+        <div className="notice error">
+          <span>
+            Could not log in on {active.label}: {active.authReason ?? 'refused'}. You are connected
+            without a login.
+          </span>
+          <span className="spacer" />
+          <button onClick={() => editLoginOf(active)}>Edit login…</button>
+          <button
+            className="link"
+            onClick={() => setReadFailures((current) => new Set(current).add(active.id))}
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : active?.loginWanted ? (
+        <div className="notice ask">
+          <span>
+            The nickname {active.nick} is registered on {active.label}. Is it yours?
+          </span>
+          <span className="spacer" />
+          <button onClick={() => editLoginOf(active)}>Log in…</button>
+          <button
+            className="link"
+            onClick={() => void run(() => unwrap(api.loginNotMine({ host: active.label })))}
+          >
+            Not mine
+          </button>
+        </div>
+      ) : null}
+
       {tab === BROWSE_TAB ? (
         <BrowserTab state={browserState} onError={(text) => showNotice('error', text)} />
       ) : active ? (
@@ -281,6 +383,29 @@ export function App(): React.ReactElement {
           configPath={configPath}
           onSaved={setConfig}
           onClose={() => setShowSettings(false)}
+          logins={logins}
+          onEditLogin={(saved) => setLoginDialog(saved ? { saved } : {})}
+          onLoginsChanged={() => void loadLogins()}
+        />
+      ) : null}
+
+      {loginDialog ? (
+        <LoginDialog
+          {...loginDialog}
+          onSaved={() => {
+            setLoginDialog(undefined);
+            void loadLogins();
+          }}
+          onClose={() => setLoginDialog(undefined)}
+        />
+      ) : null}
+
+      {passwordRequest ? (
+        <PasswordPrompt
+          // A second connection must not start with what was typed for the first.
+          key={passwordRequest.id}
+          request={passwordRequest}
+          onAnswer={answerPassword}
         />
       ) : null}
     </div>

@@ -8,6 +8,17 @@ Notable changes to fastxdcc. The format follows
 
 ### Added
 
+- **Logins for registered nicknames, one per server.** Settings has a list of them
+  in place of the Authentication section, with a dialog that can test a login
+  before it is saved. The password is encrypted by the operating system (DPAPI on
+  Windows) and is only ever sent to the server the login is for. Without "Save
+  password" it is asked for when connecting.
+- The desktop app shows whether you are logged in, says why when you are not, and
+  offers to log in when NickServ says your nickname is registered.
+- **The nickname is taken back after logging in** when it is in use, typically by
+  the ghost of a dropped connection. `regainNick` turns this off.
+- `nickserv.service` names the service to log in with, for networks that insist on
+  a full address such as `NickServ@services.example.net`.
 - **Channels named in a topic are joined automatically.** Many XDCC channels only
   serve people who are also in a companion chat channel, and name it in their
   topic. Every `#channel` found there is now joined, as is an `irc://` link to the
@@ -15,6 +26,10 @@ Notable changes to fastxdcc. The format follows
 
 ### Changed
 
+- **Channels are joined once the login is settled**, so those open only to
+  registered users no longer refuse us. NickServ gets 10 seconds to answer.
+- A password the server has refused is not sent again, neither to NickServ after
+  SASL nor when reconnecting.
 - **Automatic requests wait for the channels.** `autoGet` and `--get` used to fire
   on the first join; they now go out once every configured channel has answered,
   after the joins its topic asked for, or after 15 seconds at the latest.
@@ -23,6 +38,14 @@ Notable changes to fastxdcc. The format follows
 
 ### Fixed
 
+- **Security: the password is no longer sent to other servers.** Following an
+  `irc://` link used the saved SASL and NickServ passwords on whatever server the
+  link named.
+- **Security: passwords are no longer kept readable in the desktop app's
+  `config.json`.** Existing ones are moved to the encrypted store on the first
+  start. The terminal app still reads its own from its config file.
+- Passwords in messages to NickServ and other services are hidden in the log and
+  the log file.
 - **Closing the window no longer ends in an error dialog.** Once a page had been
   opened in the Browse tab, closing the app raised "Object has been destroyed",
   twice, whether or not anything was downloading.

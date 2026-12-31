@@ -25,7 +25,7 @@ function missingBridge(): FastxdccApi {
   return new Proxy({} as FastxdccApi, {
     get(_target, property) {
       // Subscriptions must still hand back a working unsubscribe function.
-      if (property === 'onState') return () => () => {};
+      if (typeof property === 'string' && property.startsWith('on')) return () => () => {};
       return fail;
     },
   });

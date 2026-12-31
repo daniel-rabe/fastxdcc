@@ -152,6 +152,18 @@ textarea::placeholder {
   background: var(--red);
 }
 
+/* Beside the connection pill, and worded, because colour alone would not say enough. */
+.pill.auth.ok {
+  color: var(--green);
+}
+.pill.auth.pending,
+.pill.auth.unconfirmed {
+  color: var(--yellow);
+}
+.pill.auth.failed {
+  color: var(--red);
+}
+
 .topbar .where {
   color: var(--text-dim);
   font-size: 12px;
@@ -336,6 +348,14 @@ button.link.inline {
 .notice.info {
   background: rgba(79, 156, 249, 0.1);
   color: var(--accent);
+}
+.notice.ask {
+  background: rgba(226, 179, 65, 0.12);
+  color: var(--yellow);
+}
+.notice button:not(.link) {
+  padding: 2px 10px;
+  font-size: 12px;
 }
 .notice .spacer {
   flex: 1;
@@ -819,4 +839,73 @@ legend {
   color: var(--red);
   font-size: 12px;
   white-space: pre-wrap;
+}
+
+/* ---------- logins ---------- */
+
+/* On top of the settings dialog, which it can be opened from. */
+.backdrop.over {
+  z-index: 20;
+}
+.dialog.small {
+  width: 560px;
+}
+.dialog .intro {
+  color: var(--text-dim);
+  font-size: 12px;
+  margin: 0 0 14px;
+}
+.dialog .outcome {
+  font-size: 12px;
+}
+.dialog .outcome.ok,
+.login-list .ok {
+  color: var(--green);
+}
+.dialog .outcome.bad,
+.login-list .bad {
+  color: var(--red);
+}
+
+.login-list {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.login-list th {
+  text-align: left;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  color: var(--text-faint);
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+.login-list td {
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+.login-list .host {
+  color: var(--text);
+  font-family: var(--mono);
+}
+.login-list .actions {
+  text-align: right;
+  white-space: nowrap;
+}
+.login-add {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.login-add button {
+  flex-shrink: 0;
+}
+.login-list + .login-add {
+  margin-top: 12px;
 }

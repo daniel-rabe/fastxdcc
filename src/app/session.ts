@@ -6,7 +6,8 @@
 import { createWriteStream, mkdirSync, type WriteStream } from 'node:fs';
 import path from 'node:path';
 import { TransferManager, type QueueItem } from '../dcc/manager.js';
-import { IrcClient } from '../irc/client.js';
+import { IrcClient, type AuthEvent } from '../irc/client.js';
+import { redactServiceMessage } from '../irc/services.js';
 import { normaliseChannels, parseGetSpec, type Config } from '../config.js';
 import { Store, isChannelSource } from './store.js';
 import { stripFormatting } from '../irc/formatting.js';
@@ -36,6 +37,8 @@ export interface SessionHooks {
    * by the desktop app to raise a notification; the terminal UI passes nothing.
    */
   onPrivateMessage?: (nick: string, text: string) => void;
+  /** Logging in to the account moved on: started, succeeded, or failed. */
+  onAuth?: (event: AuthEvent) => void;
 }
 
 export class Session {
@@ -75,6 +78,7 @@ export class Session {
       ...(config.network.realname ? { realname: config.network.realname } : {}),
       ...(config.network.sasl ? { sasl: config.network.sasl } : {}),
       ...(config.network.nickserv ? { nickserv: config.network.nickserv } : {}),
+      regainNick: config.network.regainNick,
       channels,
       maxReconnectAttempts: config.network.maxReconnectAttempts,
     });
@@ -117,6 +121,11 @@ export class Session {
     );
   }
 
+  /** Show a message we sent. Passwords given to services stay out of the log. */
+  private writeOwn(target: string, text: string): void {
+    this.write('self', target, `<${this.client.nick}> ${redactServiceMessage(target, text)}`);
+  }
+
   private wire(): void {
     const { client, manager } = this;
 
@@ -124,7 +133,7 @@ export class Session {
       // A fresh connection starts in no channels, and the client has already cleared its
       // own set by this point; leaving the old list on screen would offer chat views that
       // no longer exist.
-      const channels = state === 'connecting' ? { channels: [], topics: {} } : {};
+      const channels = state === 'connecting' ? { channels: [], topics: {}, loginWanted: false } : {};
       this.store.setState({ connection: state, nick: client.nick, ...channels });
       if (state === 'connecting') {
         this.fromTopic.clear();
@@ -139,8 +148,20 @@ export class Session {
     client.on('error', (err) => this.write('error', '*', err.message));
     client.on('registered', () => {
       this.store.setState({ nick: client.nick });
+    });
+    client.on('nick', (nick) => this.store.setState({ nick }));
+    client.on('ready', () => {
       if ((this.config.network.channels ?? []).length === 0) this.runAutoGet();
     });
+    client.on('auth', (event) => {
+      this.store.setState({
+        auth: event.state,
+        authReason: event.reason,
+        ...(event.state === 'ok' ? { loginWanted: false } : {}),
+      });
+      this.hooks.onAuth?.(event);
+    });
+    client.on('loginWanted', () => this.store.setState({ loginWanted: true }));
     client.on('joined', () => {
       this.store.setState({ channels: [...client.channels] });
       // A server that never answers for one channel must not hold the requests back.
@@ -302,7 +323,7 @@ export class Session {
         return;
       }
       this.client.say(where, line);
-      this.write('self', where, `<${this.client.nick}> ${line}`);
+      this.writeOwn(where, line);
       return;
     }
 
@@ -368,7 +389,7 @@ export class Session {
         const open = this.openConversation(nick);
         if (text !== '') {
           this.client.say(open, text);
-          this.write('self', open, `<${this.client.nick}> ${text}`);
+          this.writeOwn(open, text);
         }
         return;
       }
@@ -390,7 +411,7 @@ export class Session {
         // Messaging a person opens their conversation, so the reply has somewhere to land.
         if (!isChannelSource(target)) this.openConversation(target);
         this.client.say(target, text);
-        this.write('self', target, `<${this.client.nick}> ${text}`);
+        this.writeOwn(target, text);
         return;
       }
 

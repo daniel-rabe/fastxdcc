@@ -27,7 +27,16 @@ export const NetworkSchema = z.object({
   realname: z.string().optional(),
   channels: z.array(ChannelSchema).default([]),
   sasl: z.object({ account: z.string(), password: z.string() }).optional(),
-  nickserv: z.object({ account: z.string().optional(), password: z.string() }).optional(),
+  nickserv: z
+    .object({
+      account: z.string().optional(),
+      password: z.string(),
+      /** Who to log in with, for networks that insist on `NickServ@services.host`. */
+      service: z.string().optional(),
+    })
+    .optional(),
+  /** Once logged in, take the nick back when it is in use. */
+  regainNick: z.boolean().default(true),
   maxReconnectAttempts: z.number().int().min(0).default(10),
 });
 

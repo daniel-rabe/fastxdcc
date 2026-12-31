@@ -104,6 +104,25 @@ Whatever you are looking at is where typed text goes, a bare `/part` leaves that
 and a bare `/close` closes that conversation — so two channels on the same server never get
 each other's messages.
 
+### Logging in with a registered nickname
+
+Many networks let you register a nickname with NickServ, and some channels only let
+registered users in. Under **Settings → Logins** you can save one login per server:
+nickname and password are usually all it takes, and **Test login** tries them out.
+
+- The login is used only on the server it names. Following an `irc://` link to any
+  other server never sends a password there.
+- SASL is used where the server offers it, and NickServ otherwise. Channels are
+  joined once the login is settled.
+- If your nickname is in use, typically by your own dropped connection, it is taken
+  back after logging in.
+- The password is kept in `logins.json`, encrypted by the operating system for your
+  user account. That protects it from other users and in copies of the file, but not
+  from programs running under your own account. On another computer it has to be
+  entered again.
+- Without TLS, or with invalid certificates allowed, you are asked before a password
+  is sent.
+
 ### The Browse tab
 
 A small browser with an address bar, built for finding packs. Clicking an `irc://` link
@@ -290,7 +309,14 @@ The GUI writes this file for you; the terminal app reads the same shape.
 ```
 
 `sasl` is preferred when the server supports it; `nickserv` is the fallback and is skipped
-entirely if SASL succeeded. Both are optional.
+entirely if SASL succeeded, or refused the same password. Both are optional. `nickserv` also
+takes an `account`, and a `service` for networks that need a full address such as
+`NickServ@services.example.net`. Set `"regainNick": false` to not take your nick back when it
+is in use.
+
+These two are for the terminal app, which reads them as plain text, so keep the file to
+yourself. The desktop app keeps its passwords encrypted in a file of its own; see
+[Logging in with a registered nickname](#logging-in-with-a-registered-nickname).
 
 ## How transfers work
 

@@ -1,13 +1,18 @@
 import React, { useState } from 'react';
 import type { DraftConfig } from '../../app/configFile.js';
 import { channelsToText, textToChannels } from '../../app/channels.js';
+import type { LoginView } from '../../app/logins.js';
 import { api, unwrap } from '../api.js';
+import { LoginList } from './LoginList.js';
 
 interface Props {
   config: DraftConfig;
   configPath: string;
   onSaved: (config: DraftConfig) => void;
   onClose: () => void;
+  logins: LoginView[];
+  onEditLogin: (login?: LoginView) => void;
+  onLoginsChanged: () => void;
 }
 
 /** Parse a number field, falling back when the box is empty or nonsense. */
@@ -21,13 +26,14 @@ export function SettingsDialog({
   configPath,
   onSaved,
   onClose,
+  logins,
+  onEditLogin,
+  onLoginsChanged,
 }: Props): React.ReactElement {
   const [draft, setDraft] = useState<DraftConfig>(() =>
     structuredClone(config),
   );
   const [channelText, setChannelText] = useState(() => channelsToText(config.network.channels));
-  const [useSasl, setUseSasl] = useState(Boolean(config.network.sasl));
-  const [useNickServ, setUseNickServ] = useState(Boolean(config.network.nickserv));
   const [error, setError] = useState<string>();
   const [saving, setSaving] = useState(false);
 
@@ -54,18 +60,6 @@ export function SettingsDialog({
         network: {
           ...draft.network,
           channels: textToChannels(channelText),
-          // Dropping the object entirely is what turns the mechanism off.
-          ...(useSasl
-            ? {
-                sasl: {
-                  account: draft.network.sasl?.account ?? draft.network.nick,
-                  password: draft.network.sasl?.password ?? '',
-                },
-              }
-            : { sasl: undefined }),
-          ...(useNickServ
-            ? { nickserv: { password: draft.network.nickserv?.password ?? '' } }
-            : { nickserv: undefined }),
         },
       };
       const saved = await unwrap(api.saveConfig(next));
@@ -156,73 +150,12 @@ export function SettingsDialog({
             </div>
           </fieldset>
 
-          <fieldset>
-            <legend>Authentication</legend>
-            <div className="grid">
-              <label className="checkline" style={{ gridColumn: '1 / -1' }}>
-                <input
-                  type="checkbox"
-                  checked={useSasl}
-                  onChange={(e) => setUseSasl(e.target.checked)}
-                />
-                Use SASL (preferred when the network supports it)
-              </label>
-
-              {useSasl ? (
-                <>
-                  <label htmlFor="sasl-account">SASL account</label>
-                  <input
-                    id="sasl-account"
-                    value={draft.network.sasl?.account ?? ''}
-                    placeholder={draft.network.nick}
-                    onChange={(e) =>
-                      patchNetwork({
-                        sasl: {
-                          account: e.target.value,
-                          password: draft.network.sasl?.password ?? '',
-                        },
-                      })
-                    }
-                  />
-                  <label htmlFor="sasl-password">SASL password</label>
-                  <input
-                    id="sasl-password"
-                    type="password"
-                    value={draft.network.sasl?.password ?? ''}
-                    onChange={(e) =>
-                      patchNetwork({
-                        sasl: {
-                          account: draft.network.sasl?.account ?? draft.network.nick,
-                          password: e.target.value,
-                        },
-                      })
-                    }
-                  />
-                </>
-              ) : null}
-
-              <label className="checkline" style={{ gridColumn: '1 / -1' }}>
-                <input
-                  type="checkbox"
-                  checked={useNickServ}
-                  onChange={(e) => setUseNickServ(e.target.checked)}
-                />
-                Fall back to NickServ IDENTIFY
-              </label>
-
-              {useNickServ ? (
-                <>
-                  <label htmlFor="ns-password">NickServ password</label>
-                  <input
-                    id="ns-password"
-                    type="password"
-                    value={draft.network.nickserv?.password ?? ''}
-                    onChange={(e) => patchNetwork({ nickserv: { password: e.target.value } })}
-                  />
-                </>
-              ) : null}
-            </div>
-          </fieldset>
+          <LoginList
+            logins={logins}
+            onEdit={onEditLogin}
+            onChanged={onLoginsChanged}
+            onError={setError}
+          />
 
           <fieldset>
             <legend>Downloads</legend>

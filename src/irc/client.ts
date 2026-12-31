@@ -6,6 +6,7 @@
 import { EventEmitter } from 'node:events';
 import { Connection, type ConnectionOptions } from './connection.js';
 import { extractCtcp, formatCtcp, stripCtcp } from './ctcp.js';
+import { classifyServiceReply, serviceNick } from './services.js';
 import { formatMessage, parseIsupport, parseMessage, type Message } from './parser.js';
 
 export interface ChannelConfig {
@@ -13,14 +14,33 @@ export interface ChannelConfig {
   key?: string;
 }
 
-export interface ClientOptions extends ConnectionOptions {
-  nick: string;
-  username?: string;
-  realname?: string;
+export interface Credentials {
   /** SASL PLAIN credentials. Preferred over NickServ when the server supports it. */
   sasl?: { account: string; password: string };
   /** Fallback when SASL is unavailable or not configured. */
-  nickserv?: { password: string; account?: string };
+  nickserv?: { password: string; account?: string; service?: string };
+}
+
+/**
+ * Where logging in to the user's account stands. `unconfirmed` means NickServ was told the
+ * password but never gave an answer we recognise.
+ */
+export type AuthState = 'none' | 'pending' | 'ok' | 'failed' | 'unconfirmed';
+
+export interface AuthEvent {
+  state: AuthState;
+  /** Why it failed, in words for the user. */
+  reason?: string;
+}
+
+export interface ClientOptions extends ConnectionOptions, Credentials {
+  nick: string;
+  username?: string;
+  realname?: string;
+  /** Take the nick back once logged in, when somebody (or our own ghost) holds it. */
+  regainNick?: boolean;
+  /** How long NickServ gets to answer before channels are joined without it. */
+  loginTimeoutMs?: number;
   channels?: ChannelConfig[];
   /** Attempts before giving up; 0 disables reconnection. */
   maxReconnectAttempts?: number;
@@ -63,6 +83,13 @@ export type ClientState = 'disconnected' | 'connecting' | 'registering' | 'regis
 export interface ClientEvents {
   state: [ClientState];
   registered: [string];
+  /** Our own nick changed after registration. */
+  nick: [string];
+  auth: [AuthEvent];
+  /** NickServ says our nick belongs to an account, and we have no login to answer with. */
+  loginWanted: [];
+  /** Login is settled one way or the other, and the configured channels are being joined. */
+  ready: [];
   message: [Message];
   privmsg: [TextEvent];
   notice: [TextEvent];
@@ -89,6 +116,21 @@ export declare interface IrcClient {
   emit<K extends keyof ClientEvents>(event: K, ...args: ClientEvents[K]): boolean;
 }
 
+const LOGIN_TIMEOUT_MS = 10_000;
+/** SASL holds registration open, so a server that goes quiet must not hang the connection. */
+const SASL_TIMEOUT_MS = 15_000;
+
+/**
+ * Ways to get a nick back, in the order tried. Networks know different ones, and GHOST
+ * comes before RECOVER because the latter leaves the nick held on older services, which
+ * RELEASE then undoes.
+ */
+const REGAIN_COMMANDS = ['REGAIN', 'GHOST', 'RECOVER', 'RELEASE'];
+/** How long a service gets to act on one of them before we ask for the nick ourselves. */
+const REGAIN_WAIT_MS = 2_000;
+/** After the service has answered, for a nick change it makes itself to arrive first. */
+const REGAIN_SETTLE_MS = 200;
+
 export class IrcClient extends EventEmitter {
   private connection?: Connection;
   private state: ClientState = 'disconnected';
@@ -99,7 +141,25 @@ export class IrcClient extends EventEmitter {
   private stopping = false;
 
   private saslInProgress = false;
-  private saslSucceeded = false;
+  private saslTimer?: NodeJS.Timeout;
+  private credentials: Credentials;
+  /** The server refused these credentials; trying them again could lock the account. */
+  private rejected = false;
+  private auth: AuthState = 'none';
+  /** NickServ has been sent a password on this connection. */
+  private identifySent = false;
+  private identifyTimer?: NodeJS.Timeout;
+  private motdDone = false;
+  private joinsSent = false;
+  private regainTried = false;
+  /** Index into REGAIN_COMMANDS while the nick is being taken back. */
+  private regainStep?: number;
+  private regainAnswered = false;
+  private regainTimer?: NodeJS.Timeout;
+  /** Channels that refused us for not being logged in, lower-cased. */
+  private readonly needLogin = new Set<string>();
+  /** Keys channels were joined with, so a refused join can be repeated. */
+  private readonly joinKeys = new Map<string, string>();
   private capLsBuffer = '';
 
   readonly isupport: Record<string, string | true> = {};
@@ -110,6 +170,7 @@ export class IrcClient extends EventEmitter {
   constructor(private readonly options: ClientOptions) {
     super();
     this.currentNick = options.nick;
+    this.credentials = { sasl: options.sasl, nickserv: options.nickserv };
   }
 
   get nick(): string {
@@ -123,6 +184,14 @@ export class IrcClient extends EventEmitter {
 
   get port(): number {
     return this.options.port;
+  }
+
+  get tls(): boolean {
+    return this.options.tls;
+  }
+
+  get authState(): AuthState {
+    return this.auth;
   }
 
   get connectionState(): ClientState {
@@ -148,7 +217,15 @@ export class IrcClient extends EventEmitter {
   private openConnection(): void {
     this.setState('connecting');
     this.saslInProgress = false;
-    this.saslSucceeded = false;
+    this.clearLoginTimers();
+    this.identifySent = false;
+    this.motdDone = false;
+    this.joinsSent = false;
+    this.regainTried = false;
+    this.regainStep = undefined;
+    this.needLogin.clear();
+    // A refusal outlives the connection: the same password is not offered again.
+    if (!this.rejected) this.setAuth('none');
     this.capLsBuffer = '';
     this.nickAttempt = 0;
     this.currentNick = this.options.nick;
@@ -166,6 +243,9 @@ export class IrcClient extends EventEmitter {
     conn.on('line', (line) => this.onLine(line));
     conn.on('error', (err) => this.emit('error', err));
     conn.on('close', () => {
+      this.clearLoginTimers();
+      this.regainStep = undefined;
+      if (this.auth !== 'failed') this.setAuth('none');
       this.setState('disconnected');
       this.emit('closed');
       this.scheduleReconnect();
@@ -253,6 +333,20 @@ export class IrcClient extends EventEmitter {
       case 'NICK':
         if (msg.prefix?.nick === this.currentNick && msg.params[0]) {
           this.currentNick = msg.params[0];
+          this.emit('nick', this.currentNick);
+          if (this.regainStep !== undefined && this.currentNick === this.options.nick) {
+            this.finishRegain(true);
+          }
+        }
+        return;
+      case 'MODE':
+        // Several networks mark a logged-in user with +r, whatever their NickServ says.
+        if (
+          this.identifySent &&
+          msg.params[0] === this.currentNick &&
+          /\+[^-]*r/.test(msg.params[1] ?? '')
+        ) {
+          this.loginConfirmed();
         }
         return;
       default:
@@ -269,17 +363,24 @@ export class IrcClient extends EventEmitter {
         this.setState('registered');
         this.emit('registered', this.currentNick);
         this.emit('status', `Registered as ${this.currentNick}`);
-        this.identifyWithNickServ();
+        this.loginAfterRegistration();
         break;
       case '005': // RPL_ISUPPORT
         Object.assign(this.isupport, parseIsupport(msg.params));
         break;
       case '376': // RPL_ENDOFMOTD
       case '422': // ERR_NOMOTD
-        this.joinConfiguredChannels();
+        this.motdDone = true;
+        this.proceed();
         break;
       case '433': {
         // ERR_NICKNAMEINUSE
+        if (this.state === 'registered') {
+          // We keep the nick we have; only the request for another one failed.
+          if (this.regainStep !== undefined) this.regain(this.regainStep + 1);
+          else this.emit('status', `Nick ${msg.params[1] ?? ''} is in use`);
+          break;
+        }
         this.nickAttempt++;
         if (this.nickAttempt > 5) {
           this.emit('error', new Error('Could not find an available nickname'));
@@ -290,20 +391,49 @@ export class IrcClient extends EventEmitter {
         this.send('NICK', [this.currentNick]);
         break;
       }
+      case '437': // ERR_UNAVAILRESOURCE, for a nick that services are holding
+        if (this.regainStep !== undefined) this.regain(this.regainStep + 1);
+        break;
+      case '900': // RPL_LOGGEDIN, by SASL or by NickServ
+        this.loginConfirmed(msg.params[2]);
+        break;
+      case '901': // RPL_LOGGEDOUT
+        this.setAuth('none');
+        break;
       case '903': // RPL_SASLSUCCESS
-        this.saslSucceeded = true;
-        this.saslInProgress = false;
-        this.emit('status', 'SASL authentication succeeded');
-        this.send('CAP', ['END']);
+        this.loginConfirmed();
+        this.endSasl();
         break;
       case '902': // ERR_NICKLOCKED
       case '904': // ERR_SASLFAIL
+        if (this.saslInProgress) {
+          const { sasl, nickserv } = this.credentials;
+          // The same password would only be refused a second time.
+          if (!nickserv || nickserv.password === sasl?.password) {
+            this.loginRejected(
+              msg.command === '902' ? 'the account is locked' : 'wrong account name or password',
+            );
+          } else {
+            this.emit('status', 'SASL login failed; trying NickServ');
+          }
+        }
+        this.endSasl();
+        break;
       case '905': // ERR_SASLTOOLONG
       case '906': // ERR_SASLABORTED
       case '907': // ERR_SASLALREADY
-        this.saslInProgress = false;
-        this.emit('status', `SASL failed (${msg.command}); continuing unauthenticated`);
-        this.send('CAP', ['END']);
+        if (this.saslInProgress) this.emit('status', `SASL is not usable here (${msg.command})`);
+        this.endSasl();
+        break;
+      case '401': // ERR_NOSUCHNICK
+      case '440': // ERR_SERVICESDOWN
+        if (
+          this.auth === 'pending' &&
+          this.identifySent &&
+          serviceNick(msg.params[1] ?? '') === serviceNick(this.service)
+        ) {
+          this.loginFailed(`${this.service} is not available on this server`);
+        }
         break;
       case '332': // RPL_TOPIC, sent on joining a channel that has one
         this.setTopic(msg.params[1] ?? '', msg.params[2] ?? '');
@@ -329,6 +459,9 @@ export class IrcClient extends EventEmitter {
           'status',
           `Cannot join ${msg.params[1] ?? '?'}: ${msg.params.at(-1) ?? msg.command}`,
         );
+        if (msg.command === '477' && msg.params[1]) {
+          this.needLogin.add(msg.params[1].toLowerCase());
+        }
         this.emit('joinFailed', msg.params[1] ?? '');
         break;
       default:
@@ -345,18 +478,30 @@ export class IrcClient extends EventEmitter {
       this.capLsBuffer += ` ${msg.params[isMultiline ? 3 : 2] ?? ''}`;
       if (isMultiline) return;
 
-      const caps = new Set(
+      const caps = new Map(
         this.capLsBuffer
           .trim()
           .split(/\s+/)
-          .map((c) => c.split('=')[0]!.toLowerCase())
-          .filter((c) => c !== ''),
+          .filter((c) => c !== '')
+          .map((c) => {
+            const [name = '', value = ''] = c.split('=', 2);
+            return [name.toLowerCase(), value.toUpperCase()] as const;
+          }),
       );
+      // The mechanism list is optional; without one, PLAIN is worth trying.
+      const mechanisms = caps.get('sasl');
+      const offersPlain =
+        mechanisms !== undefined && (mechanisms === '' || mechanisms.split(',').includes('PLAIN'));
 
-      if (this.options.sasl && caps.has('sasl')) {
+      if (this.credentials.sasl && !this.rejected && offersPlain) {
+        this.setAuth('pending');
+        this.saslTimer = setTimeout(() => {
+          this.emit('status', 'No answer to the SASL login');
+          this.endSasl();
+        }, SASL_TIMEOUT_MS);
+        this.saslTimer.unref?.();
         this.send('CAP', ['REQ', 'sasl']);
       } else {
-        if (this.options.sasl) this.emit('status', 'Server does not advertise SASL');
         this.send('CAP', ['END']);
       }
       return;
@@ -364,21 +509,29 @@ export class IrcClient extends EventEmitter {
 
     if (sub === 'ACK' && (msg.params[2] ?? '').toLowerCase().includes('sasl')) {
       this.saslInProgress = true;
+      this.emit('status', `Logging in as ${this.credentials.sasl?.account ?? ''} (SASL)`);
       this.send('AUTHENTICATE', ['PLAIN']);
       return;
     }
 
     if (sub === 'NAK') {
       this.emit('status', 'Server refused the SASL capability');
-      this.send('CAP', ['END']);
+      this.endSasl();
     }
   }
 
+  /** Let registration go on, whatever became of SASL. */
+  private endSasl(): void {
+    clearTimeout(this.saslTimer);
+    this.saslInProgress = false;
+    if (this.state === 'registering') this.send('CAP', ['END']);
+  }
+
   private onAuthenticate(msg: Message): void {
-    if (!this.saslInProgress || !this.options.sasl) return;
+    if (!this.saslInProgress || !this.credentials.sasl) return;
     if (msg.params[0] !== '+') return;
 
-    const { account, password } = this.options.sasl;
+    const { account, password } = this.credentials.sasl;
     const payload = Buffer.from(`${account}\0${account}\0${password}`, 'utf8').toString('base64');
 
     // AUTHENTICATE payloads go in 400-character chunks; a final chunk that is exactly
@@ -389,12 +542,181 @@ export class IrcClient extends EventEmitter {
     if (payload.length % 400 === 0) this.send('AUTHENTICATE', ['+']);
   }
 
-  private identifyWithNickServ(): void {
-    const ns = this.options.nickserv;
-    if (!ns || this.saslSucceeded) return;
-    const args = ns.account ? `IDENTIFY ${ns.account} ${ns.password}` : `IDENTIFY ${ns.password}`;
-    this.send('PRIVMSG', ['NickServ', args]);
-    this.emit('status', 'Sent IDENTIFY to NickServ');
+  private get service(): string {
+    return this.credentials.nickserv?.service || 'NickServ';
+  }
+
+  private setAuth(state: AuthState, reason?: string): void {
+    if (this.auth === state) return;
+    this.auth = state;
+    this.emit('auth', { state, ...(reason ? { reason } : {}) });
+  }
+
+  private clearLoginTimers(): void {
+    clearTimeout(this.saslTimer);
+    clearTimeout(this.identifyTimer);
+    clearTimeout(this.regainTimer);
+  }
+
+  /** Registration is done: whatever SASL did not settle is up to NickServ. */
+  private loginAfterRegistration(): void {
+    if (this.auth === 'ok' || this.rejected) return;
+    if (this.credentials.nickserv) this.identify();
+    else if (this.credentials.sasl) this.loginFailed('SASL is not usable on this server');
+  }
+
+  private identify(): void {
+    const ns = this.credentials.nickserv;
+    if (!ns) return;
+    // Without a name NickServ takes the password to be for the nick we are using, which is
+    // the wrong one when ours was taken.
+    const account =
+      ns.account || (this.currentNick === this.options.nick ? undefined : this.options.nick);
+    this.identifySent = true;
+    this.setAuth('pending');
+    this.emit('status', `Logging in as ${account ?? this.currentNick} (${this.service})`);
+    this.send('PRIVMSG', [
+      this.service,
+      account ? `IDENTIFY ${account} ${ns.password}` : `IDENTIFY ${ns.password}`,
+    ]);
+    clearTimeout(this.identifyTimer);
+    this.identifyTimer = setTimeout(() => {
+      this.emit('status', `${this.service} did not confirm the login; carrying on`);
+      this.setAuth('unconfirmed');
+      this.proceed();
+    }, this.options.loginTimeoutMs ?? LOGIN_TIMEOUT_MS);
+    this.identifyTimer.unref?.();
+  }
+
+  private loginConfirmed(account?: string): void {
+    if (this.auth === 'ok') return;
+    clearTimeout(this.identifyTimer);
+    this.rejected = false;
+    this.setAuth('ok');
+    this.emit('status', account ? `Logged in as ${account}` : 'Logged in');
+    this.proceed();
+  }
+
+  private loginRejected(reason: string): void {
+    this.rejected = true;
+    this.loginFailed(reason);
+  }
+
+  private loginFailed(reason: string): void {
+    clearTimeout(this.identifyTimer);
+    this.setAuth('failed', reason);
+    this.emit('status', `Login failed: ${reason}`);
+    this.proceed();
+  }
+
+  /**
+   * Log in with other credentials on a connection that is already up, or remember them for
+   * the next one. SASL belongs to registration, so only NickServ can be used here.
+   */
+  login(credentials: Credentials): void {
+    this.credentials = credentials;
+    this.rejected = false;
+    this.regainTried = false;
+    if (this.state === 'registered') this.identify();
+  }
+
+  /**
+   * The next step once login is settled: get the nick back, then join. Channels wait for
+   * both, because some only let in people who are logged in.
+   */
+  private proceed(): void {
+    if (this.state !== 'registered' || !this.motdDone) return;
+    if (this.auth === 'pending' || this.regainStep !== undefined) return;
+
+    if (
+      this.auth === 'ok' &&
+      !this.regainTried &&
+      (this.options.regainNick ?? true) &&
+      this.currentNick !== this.options.nick &&
+      (this.credentials.nickserv || this.credentials.sasl)
+    ) {
+      this.regainTried = true;
+      this.emit('status', `Taking back the nick ${this.options.nick}`);
+      this.regain(0);
+      return;
+    }
+
+    if (!this.joinsSent) {
+      this.joinsSent = true;
+      this.joinConfiguredChannels();
+      this.emit('ready');
+    } else if (this.auth === 'ok') {
+      const refused = [...this.needLogin];
+      this.needLogin.clear();
+      for (const channel of refused) this.join(channel, this.joinKeys.get(channel));
+    }
+  }
+
+  private regain(step: number): void {
+    const command = REGAIN_COMMANDS[step];
+    if (!command) {
+      this.finishRegain(false);
+      return;
+    }
+    this.regainStep = step;
+    this.regainAnswered = false;
+    const password = this.credentials.nickserv?.password ?? this.credentials.sasl?.password ?? '';
+    this.send('PRIVMSG', [this.service, `${command} ${this.options.nick} ${password}`]);
+    this.claimNickIn(REGAIN_WAIT_MS);
+  }
+
+  /** Ask for the nick ourselves, unless the service has changed it for us by then. */
+  private claimNickIn(ms: number): void {
+    clearTimeout(this.regainTimer);
+    this.regainTimer = setTimeout(() => {
+      const step = this.regainStep;
+      if (step === undefined) return;
+      this.send('NICK', [this.options.nick]);
+      this.regainTimer = setTimeout(() => this.regain(step + 1), REGAIN_WAIT_MS);
+      this.regainTimer.unref?.();
+    }, ms);
+    this.regainTimer.unref?.();
+  }
+
+  private finishRegain(succeeded: boolean): void {
+    clearTimeout(this.regainTimer);
+    this.regainStep = undefined;
+    this.emit(
+      'status',
+      succeeded
+        ? `Now known as ${this.currentNick}`
+        : `Could not take back ${this.options.nick}; staying ${this.currentNick}`,
+    );
+    this.proceed();
+  }
+
+  /** Follow what NickServ tells us. The notice itself is still shown like any other. */
+  private onServiceNotice(text: string): void {
+    if (this.regainStep !== undefined) {
+      // One answer per command: further lines must not restart the wait for the nick.
+      if (!this.regainAnswered) {
+        this.regainAnswered = true;
+        this.claimNickIn(REGAIN_SETTLE_MS);
+      }
+      return;
+    }
+    switch (classifyServiceReply(text)) {
+      case 'loggedIn':
+        this.loginConfirmed();
+        return;
+      case 'rejected':
+        if (this.identifySent && (this.auth === 'pending' || this.auth === 'unconfirmed')) {
+          this.loginRejected('wrong account name or password');
+        }
+        return;
+      case 'registered':
+        if (!this.credentials.nickserv && !this.credentials.sasl && this.auth !== 'ok') {
+          this.emit('loginWanted');
+        }
+        return;
+      default:
+        return;
+    }
   }
 
   private joinConfiguredChannels(): void {
@@ -415,6 +737,7 @@ export class IrcClient extends EventEmitter {
 
     const text = stripCtcp(body);
     if (text === '') return;
+    if (isReply && from.toLowerCase() === serviceNick(this.service)) this.onServiceNotice(text);
     this.emit(isReply ? 'notice' : 'privmsg', {
       from,
       target,
@@ -435,6 +758,7 @@ export class IrcClient extends EventEmitter {
   }
 
   join(channel: string, key?: string): void {
+    if (key) this.joinKeys.set(channel.toLowerCase(), key);
     this.send('JOIN', key ? [channel, key] : [channel]);
   }
 
@@ -485,6 +809,7 @@ export class IrcClient extends EventEmitter {
 
   quit(reason = 'fastxdcc'): void {
     this.stopping = true;
+    this.clearLoginTimers();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.connection?.connected) {
       this.connection.sendImmediate(formatMessage('QUIT', [reason]));

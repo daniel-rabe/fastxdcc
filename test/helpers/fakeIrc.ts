@@ -6,6 +6,15 @@
 import net from 'node:net';
 import { parseMessage } from '../../src/irc/parser.js';
 
+export interface FakeContext {
+  nick: string;
+  send: (line: string) => void;
+  /** Free `heldNick`. */
+  release: () => void;
+  /** Let the client into the `membersOnly` channels. */
+  admit: () => void;
+}
+
 export interface FakeIrcOptions {
   /** Advertise the sasl capability in CAP LS. */
   sasl?: boolean;
@@ -13,6 +22,10 @@ export interface FakeIrcOptions {
   saslFails?: boolean;
   /** Reject the first nick with 433, so the retry path runs. */
   nickInUse?: boolean;
+  /** A nick somebody else holds until `ctx.release` is called, from `onPrivmsg`. */
+  heldNick?: string;
+  /** Channels that answer a join with 477 until `ctx.admit` is called. */
+  membersOnly?: string[];
   serverName?: string;
   /**
    * The topic to announce when a channel is joined. Off by default: most tests count log
@@ -22,7 +35,7 @@ export interface FakeIrcOptions {
   /** Channels that answer a join with 474, as if we were banned. */
   refuse?: string[];
   /** Called for every PRIVMSG the client sends, so a test can play the part of a bot. */
-  onPrivmsg?: (target: string, text: string, ctx: { nick: string; send: (line: string) => void }) => void;
+  onPrivmsg?: (target: string, text: string, ctx: FakeContext) => void;
 }
 
 export interface FakeIrc {
@@ -33,6 +46,8 @@ export interface FakeIrc {
   send(line: string): void;
   /** Resolve once a line matching `pattern` has been received. */
   waitFor(pattern: RegExp, timeoutMs?: number): Promise<string>;
+  /** Cut the client off, as a dropped connection does; it may connect again. */
+  drop(): void;
   close(): Promise<void>;
 }
 
@@ -45,8 +60,11 @@ export async function startFakeIrc(options: FakeIrcOptions = {}): Promise<FakeIr
   let sawCapLs = false;
   let userDone = false;
   let registered = false;
+  let capEnded = false;
   let nick = '*';
   let rejectedOnce = false;
+  let held = options.heldNick;
+  let admitted = false;
 
   const send = (line: string) => {
     socket?.write(`${line}\r\n`);
@@ -56,7 +74,7 @@ export async function startFakeIrc(options: FakeIrcOptions = {}): Promise<FakeIr
     if (registered || !userDone) return;
     // A real server holds registration open until a nick has actually been accepted.
     if (nick === '*') return;
-    if (sawCapLs && !received.some((l) => /^CAP END/i.test(l))) return;
+    if (sawCapLs && !capEnded) return;
     registered = true;
     send(`:${serverName} 001 ${nick} :Welcome to the fake network`);
     send(`:${serverName} 005 ${nick} CHANTYPES=# PREFIX=(ov)@+ :are supported by this server`);
@@ -67,6 +85,10 @@ export async function startFakeIrc(options: FakeIrcOptions = {}): Promise<FakeIr
   const server = net.createServer((conn) => {
     socket = conn;
     let buffer = '';
+    // Each connection registers afresh.
+    userDone = registered = sawCapLs = false;
+    nick = '*';
+    capEnded = false;
 
     conn.on('data', (chunk) => {
       buffer += chunk.toString('utf8');
@@ -102,6 +124,7 @@ export async function startFakeIrc(options: FakeIrcOptions = {}): Promise<FakeIr
         } else if (sub === 'REQ') {
           send(`:${serverName} CAP * ACK :${msg.params[1] ?? ''}`);
         } else if (sub === 'END') {
+          capEnded = true;
           completeRegistration();
         }
         return;
@@ -118,6 +141,11 @@ export async function startFakeIrc(options: FakeIrcOptions = {}): Promise<FakeIr
           send(`:${serverName} 433 * ${requested} :Nickname is already in use`);
           return;
         }
+        if (requested === held) {
+          send(`:${serverName} 433 ${nick} ${requested} :Nickname is already in use`);
+          return;
+        }
+        if (registered) send(`:${nick}!user@host NICK :${requested}`);
         nick = requested;
         completeRegistration();
         return;
@@ -130,6 +158,10 @@ export async function startFakeIrc(options: FakeIrcOptions = {}): Promise<FakeIr
         const channel = msg.params[0] ?? '';
         if (options.refuse?.includes(channel)) {
           send(`:${serverName} 474 ${nick} ${channel} :Cannot join channel (+b)`);
+          return;
+        }
+        if (options.membersOnly?.includes(channel) && !admitted) {
+          send(`:${serverName} 477 ${nick} ${channel} :You need to be logged in`);
           return;
         }
         send(`:${nick}!user@host JOIN ${channel}`);
@@ -147,7 +179,16 @@ export async function startFakeIrc(options: FakeIrcOptions = {}): Promise<FakeIr
         send(`:${nick}!user@host PART ${msg.params[0] ?? ''}`);
         return;
       case 'PRIVMSG':
-        options.onPrivmsg?.(msg.params[0] ?? '', msg.params[1] ?? '', { nick, send });
+        options.onPrivmsg?.(msg.params[0] ?? '', msg.params[1] ?? '', {
+          nick,
+          send,
+          release: () => {
+            held = undefined;
+          },
+          admit: () => {
+            admitted = true;
+          },
+        });
         return;
       case 'PING':
         send(`:${serverName} PONG ${serverName} :${msg.params[0] ?? ''}`);
@@ -181,6 +222,9 @@ export async function startFakeIrc(options: FakeIrcOptions = {}): Promise<FakeIr
           },
         });
       });
+    },
+    drop() {
+      socket?.destroy();
     },
     close() {
       socket?.destroy();

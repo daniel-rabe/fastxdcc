@@ -21,6 +21,8 @@ const firstSession = {
   connection: 'registered',
   network: 'irc.example.net:6697',
   nick: 'yournick',
+  auth: 'ok',
+  loginWanted: false,
   channels: [
     {
       name: '#packs',
@@ -144,6 +146,8 @@ const secondSession = {
   connection: 'registered',
   network: 'irc.abandoned-irc.net:6667',
   nick: 'yournick',
+  auth: 'none',
+  loginWanted: true,
   channels: [{ name: '#zombie-warez', activity: 0, topic: 'nothing here any more' }],
   conversations: [{ name: 'stranger', activity: 2 }],
   serverActivity: 3,
@@ -199,8 +203,29 @@ const config = {
   autoGet: [],
 };
 
+const logins = [
+  {
+    host: 'irc.example.net',
+    nick: 'yournick',
+    method: 'auto',
+    regainNick: true,
+    hasPassword: true,
+    lastLogin: { at: now, ok: true },
+  },
+  {
+    host: 'irc.other.example',
+    nick: 'yournick2',
+    method: 'nickserv',
+    service: 'NickServ@services.other.example',
+    regainNick: true,
+    hasPassword: false,
+    lastLogin: { at: now, ok: false, reason: 'wrong account name or password' },
+  },
+];
+
 const stub = `/* Preview-only stub of the preload bridge. */
 const SAMPLE = ${JSON.stringify(sample, null, 2)};
+let LOGINS = ${JSON.stringify(logins, null, 2)};
 const CONFIG = ${JSON.stringify(config, null, 2)};
 
 const ok = (value) => Promise.resolve({ ok: true, value });
@@ -313,6 +338,35 @@ window.fastxdcc = {
     noticeListener = fn;
     return () => { noticeListener = null; };
   },
+  onPasswordRequest: () => () => {},
+  listLogins: () => ok(structuredClone(LOGINS)),
+  saveLogin({ original, login, savePassword }) {
+    LOGINS = LOGINS.filter((one) => one.host !== original);
+    LOGINS.push({ ...login, hasPassword: savePassword });
+    state = structuredClone(state);
+    for (const session of state.sessions) {
+      if (session.label === login.host) {
+        session.auth = 'ok';
+        session.loginWanted = false;
+      }
+    }
+    if (listener) listener(state);
+    return ok(undefined);
+  },
+  removeLogin({ host }) {
+    LOGINS = LOGINS.filter((one) => one.host !== host);
+    return ok({ removed: true });
+  },
+  testLogin: () => ok({ ok: true, message: 'Login works.' }),
+  loginNotMine({ host }) {
+    state = structuredClone(state);
+    for (const session of state.sessions) {
+      if (session.label === host) session.loginWanted = false;
+    }
+    if (listener) listener(state);
+    return ok(undefined);
+  },
+  answerPassword: () => ok(undefined),
   getConfig: () => ok({ config: CONFIG, path: 'C:\\\\Users\\\\you\\\\AppData\\\\Roaming\\\\fastxdcc\\\\config.json' }),
   saveConfig: (config) => ok({ config, path: 'preview' }),
   connect: () => ok({ sessionId: SAMPLE.sessions[0].id }),

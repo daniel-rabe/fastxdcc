@@ -8,6 +8,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type { AppSnapshot } from '../app/snapshot.js';
 import type { BrowserState, Rect } from './browserView.js';
+import type { LoginView } from '../app/logins.js';
 import type { Config } from '../config.js';
 import {
   CHANNELS,
@@ -19,11 +20,16 @@ import {
   type JoinChannelRequest,
   type JoinChannelResponse,
   type ListPacksRequest,
+  type LoginSaveRequest,
+  type LoginTestRequest,
+  type LoginTestResponse,
   type NoticeEvent,
   type OpenConversationResponse,
   type QueueAddRequest,
   type QueueAddResponse,
   type PartChannelRequest,
+  type PasswordAnswer,
+  type PasswordRequest,
   type QueueCancelRequest,
   type Result,
   type RevealRequest,
@@ -44,10 +50,30 @@ const api: FastxdccApi = {
   onBrowserState: (listener) => subscribe<BrowserState>(CHANNELS.browserState, listener),
   onNotice: (listener) => subscribe<NoticeEvent>(CHANNELS.notice, listener),
 
+  onPasswordRequest: (listener) =>
+    subscribe<PasswordRequest>(CHANNELS.passwordRequest, listener),
+
   getConfig: () => ipcRenderer.invoke(CHANNELS.configGet) as Promise<Result<ConfigPayload>>,
 
   saveConfig: (config: Config) =>
     ipcRenderer.invoke(CHANNELS.configSave, config) as Promise<Result<ConfigPayload>>,
+
+  listLogins: () => ipcRenderer.invoke(CHANNELS.loginList) as Promise<Result<LoginView[]>>,
+
+  saveLogin: (request: LoginSaveRequest) =>
+    ipcRenderer.invoke(CHANNELS.loginSave, request) as Promise<Result>,
+
+  removeLogin: (request: { host: string }) =>
+    ipcRenderer.invoke(CHANNELS.loginRemove, request) as Promise<Result<{ removed: boolean }>>,
+
+  testLogin: (request: LoginTestRequest) =>
+    ipcRenderer.invoke(CHANNELS.loginTest, request) as Promise<Result<LoginTestResponse>>,
+
+  loginNotMine: (request: { host: string }) =>
+    ipcRenderer.invoke(CHANNELS.loginNotMine, request) as Promise<Result>,
+
+  answerPassword: (answer: PasswordAnswer) =>
+    ipcRenderer.invoke(CHANNELS.passwordAnswer, answer) as Promise<Result>,
 
   connect: () => ipcRenderer.invoke(CHANNELS.connect) as Promise<Result<ConnectResponse>>,
 
