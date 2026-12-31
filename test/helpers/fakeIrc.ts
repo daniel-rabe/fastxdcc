@@ -19,6 +19,8 @@ export interface FakeIrcOptions {
    * lines, and an unasked-for topic would add one to every channel they join.
    */
   topic?: (channel: string) => string | undefined;
+  /** Channels that answer a join with 474, as if we were banned. */
+  refuse?: string[];
   /** Called for every PRIVMSG the client sends, so a test can play the part of a bot. */
   onPrivmsg?: (target: string, text: string, ctx: { nick: string; send: (line: string) => void }) => void;
 }
@@ -126,6 +128,10 @@ export async function startFakeIrc(options: FakeIrcOptions = {}): Promise<FakeIr
         return;
       case 'JOIN': {
         const channel = msg.params[0] ?? '';
+        if (options.refuse?.includes(channel)) {
+          send(`:${serverName} 474 ${nick} ${channel} :Cannot join channel (+b)`);
+          return;
+        }
         send(`:${nick}!user@host JOIN ${channel}`);
         const topic = options.topic?.(channel);
         // A real server sends one or the other before the names list, never neither.

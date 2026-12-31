@@ -68,6 +68,10 @@ export interface ClientEvents {
   notice: [TextEvent];
   ctcp: [CtcpEvent];
   joined: [string];
+  /** The server has finished describing a channel we joined; its topic, if any, is known. */
+  joinCompleted: [string];
+  /** The server refused to let us into this channel. */
+  joinFailed: [string];
   /** We are no longer in this channel, whether we left or were removed. */
   parted: [string];
   /** A channel's topic, on joining it and whenever it changes afterwards. */
@@ -307,10 +311,25 @@ export class IrcClient extends EventEmitter {
       case '331': // RPL_NOTOPIC
         this.setTopic(msg.params[1] ?? '', '');
         break;
+      case '366': // RPL_ENDOFNAMES, the last thing sent on joining, after any topic
+        this.emit('joinCompleted', msg.params[1] ?? '');
+        break;
+      case '403': // ERR_NOSUCHCHANNEL
+      case '405': // ERR_TOOMANYCHANNELS
+      case '470': // ERR_LINKCHANNEL, sent when forwarded to another channel instead
+      case '471': // ERR_CHANNELISFULL
       case '473': // ERR_INVITEONLYCHAN
       case '474': // ERR_BANNEDFROMCHAN
       case '475': // ERR_BADCHANNELKEY
-        this.emit('status', `Cannot join ${msg.params[1] ?? '?'}: ${msg.params[2] ?? msg.command}`);
+      case '476': // ERR_BADCHANMASK
+      case '477': // ERR_NEEDREGGEDNICK
+      case '489': // ERR_SECUREONLYCHAN
+      case '520': // ERR_OPERONLY
+        this.emit(
+          'status',
+          `Cannot join ${msg.params[1] ?? '?'}: ${msg.params.at(-1) ?? msg.command}`,
+        );
+        this.emit('joinFailed', msg.params[1] ?? '');
         break;
       default:
         break;

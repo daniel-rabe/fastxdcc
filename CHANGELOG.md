@@ -6,6 +6,21 @@ Notable changes to fastxdcc. The format follows
 
 ## Unreleased
 
+### Added
+
+- **Channels named in a topic are joined automatically.** Many XDCC channels only
+  serve people who are also in a companion chat channel, and name it in their
+  topic. Every `#channel` found there is now joined, as is an `irc://` link to the
+  same network. Topics of channels joined this way are not followed any further.
+
+### Changed
+
+- **Automatic requests wait for the channels.** `autoGet` and `--get` used to fire
+  on the first join; they now go out once every configured channel has answered,
+  after the joins its topic asked for, or after 15 seconds at the latest.
+- More reasons for a refused join are reported, such as a channel that is full or
+  needs a registered nick.
+
 ### Fixed
 
 - **Closing the window no longer ends in an error dialog.** Once a page had been

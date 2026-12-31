@@ -86,6 +86,13 @@ That is usually where a pack network publishes its site, which is the whole reas
 Browse tab exists. Topics on these networks run long, so the line is clipped to one by
 default — the **▾** on the right opens the rest.
 
+**Channels named in a topic are joined automatically**, because many XDCC channels only
+serve people who are also in their chat channel. This covers every `#channel` in the topic,
+plus `irc://` links to the same network; pack numbers such as `#12` are left alone. Only the
+channels you joined yourself are followed: the topic of a channel that was joined this way
+does not pull in more. Leave one with its **×** and it stays closed until you next join the
+channel that names it, or reconnect.
+
 A conversation also opens by itself the moment somebody messages you directly, so nothing
 private gets lost in the server log — whether they used a normal message or a notice, since
 plenty of clients whisper with one. What does not open a tab is anything that is not a

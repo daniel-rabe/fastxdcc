@@ -10,6 +10,7 @@ import { IrcClient } from '../irc/client.js';
 import { normaliseChannels, parseGetSpec, type Config } from '../config.js';
 import { Store, isChannelSource } from './store.js';
 import { stripFormatting } from '../irc/formatting.js';
+import { channelsInTopic } from '../irc/topicChannels.js';
 
 /**
  * Network services, which notice everyone on sight and are not having a conversation.
@@ -25,6 +26,9 @@ function isService(nick: string): boolean {
 function topicsOf(client: IrcClient): Record<string, string> {
   return Object.fromEntries(client.topics);
 }
+
+/** How long the configured channels get to answer before automatic requests go out anyway. */
+const AUTO_GET_WAIT_MS = 15_000;
 
 export interface SessionHooks {
   /**
@@ -43,6 +47,14 @@ export class Session {
 
   private logStream?: WriteStream;
   private autoGetDone = false;
+  private autoGetTimer?: NodeJS.Timeout;
+  /** Configured channels, by lower-cased name, the server has not answered for yet. */
+  private readonly awaiting = new Set<string>();
+  /**
+   * Channels joined only because a topic named them, lower-cased. Their own topics are not
+   * followed: chat channels advertise each other, and one join would become a chain.
+   */
+  private readonly fromTopic = new Set<string>();
 
   constructor(
     private readonly config: Config,
@@ -114,6 +126,14 @@ export class Session {
       // no longer exist.
       const channels = state === 'connecting' ? { channels: [], topics: {} } : {};
       this.store.setState({ connection: state, nick: client.nick, ...channels });
+      if (state === 'connecting') {
+        this.fromTopic.clear();
+        this.awaiting.clear();
+        for (const { name } of normaliseChannels(this.config)) {
+          this.awaiting.add(name.toLowerCase());
+        }
+      }
+      if (state === 'disconnected') this.clearAutoGetTimer();
     });
     client.on('status', (text) => this.write('info', '*', text));
     client.on('error', (err) => this.write('error', '*', err.message));
@@ -123,14 +143,25 @@ export class Session {
     });
     client.on('joined', () => {
       this.store.setState({ channels: [...client.channels] });
-      this.runAutoGet();
+      // A server that never answers for one channel must not hold the requests back.
+      if (!this.autoGetDone && !this.autoGetTimer) {
+        this.autoGetTimer = setTimeout(() => this.runAutoGet(), AUTO_GET_WAIT_MS);
+        this.autoGetTimer.unref?.();
+      }
+    });
+    client.on('joinCompleted', (channel) => this.settle(channel));
+    client.on('joinFailed', (channel) => {
+      this.fromTopic.delete(channel.toLowerCase());
+      this.settle(channel);
     });
     client.on('parted', (channel) => {
+      this.fromTopic.delete(channel.toLowerCase());
       this.write('info', '*', `Left ${channel}`);
       this.store.setState({ channels: [...client.channels], topics: topicsOf(client) });
     });
 
     client.on('topic', ({ channel, topic, by }) => {
+      const before = this.store.state.topics[channel.toLowerCase()];
       this.store.setState({ topics: topicsOf(client) });
       // Filed under the channel, so it reads in that channel's view rather than the
       // server one. Joining a channel with no topic set says nothing at all.
@@ -143,6 +174,9 @@ export class Session {
       } else if (topic) {
         this.write('info', channel, `Topic: ${topic}`);
       }
+      // On a live change only what it adds is joined, so a channel the user has left does
+      // not come back each time somebody edits the topic.
+      this.joinFromTopic(channel, topic, by ? before : undefined);
     });
 
     client.on('privmsg', ({ from, target, text, fromServer }) => {
@@ -193,7 +227,47 @@ export class Session {
     manager.on('update', () => this.store.touch());
   }
 
+  /**
+   * Join the channels a topic names, because XDCC channels often refuse downloads to
+   * anyone who is not in their chat channel as well.
+   */
+  private joinFromTopic(channel: string, topic: string, before = ''): void {
+    const { client } = this;
+    if (!client.isIn(channel) || this.fromTopic.has(channel.toLowerCase())) return;
+
+    const known = new Set(
+      channelsInTopic(before, client.host).map(({ name }) => name.toLowerCase()),
+    );
+    for (const { name, key } of channelsInTopic(topic, client.host)) {
+      const id = name.toLowerCase();
+      if (known.has(id) || client.isIn(id)) continue;
+      // Already on its way in, whether from the config or from another topic.
+      if (this.awaiting.has(id) || this.fromTopic.has(id)) continue;
+
+      const configured = normaliseChannels(this.config).find((c) => c.name.toLowerCase() === id);
+      this.fromTopic.add(id);
+      this.write('info', '*', `Joining ${name}, named in the topic of ${channel}`);
+      client.join(name, key ?? configured?.key);
+    }
+  }
+
+  /**
+   * The server has answered for a channel. Automatic requests wait for all the configured
+   * ones: by then every topic has been read and the joins it asked for are queued ahead of
+   * the requests, so a bot that checks for the chat channel finds us in it.
+   */
+  private settle(channel: string): void {
+    this.awaiting.delete(channel.toLowerCase());
+    if (this.awaiting.size === 0 && this.client.channels.size > 0) this.runAutoGet();
+  }
+
+  private clearAutoGetTimer(): void {
+    clearTimeout(this.autoGetTimer);
+    this.autoGetTimer = undefined;
+  }
+
   private runAutoGet(): void {
+    this.clearAutoGetTimer();
     if (this.autoGetDone) return;
     this.autoGetDone = true;
     for (const entry of this.config.autoGet) {
@@ -442,6 +516,7 @@ export class Session {
   }
 
   shutdown(): void {
+    this.clearAutoGetTimer();
     this.manager.shutdown();
     this.client.quit();
     this.logStream?.end();

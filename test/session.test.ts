@@ -436,6 +436,81 @@ describe('Session private messages', () => {
   });
 });
 
+describe('Session joining the channels a topic names', () => {
+  const joins = () => irc!.received.filter((l) => l.startsWith('JOIN ')).map((l) => l.slice(5));
+
+  /** Everything the client had queued has been sent once the server has seen this. */
+  async function flush(): Promise<void> {
+    const mark = `mark${Math.random()}`;
+    session!.client.raw(`PING ${mark}`);
+    await irc!.waitFor(new RegExp(mark));
+  }
+
+  async function start(
+    topics: Record<string, string>,
+    over: Partial<Config> = {},
+    channels: Config['network']['channels'] = ['#packs'],
+  ): Promise<void> {
+    irc = await startFakeIrc({ topic: (channel) => topics[channel], refuse: ['#banned'] });
+    const config = makeConfig(irc.port, over);
+    session = new Session({ ...config, network: { ...config.network, channels } });
+    session.start();
+    await until(() => session!.client.isIn('#packs'));
+  }
+
+  it('joins them, but does not follow their own topics', async () => {
+    await start({ '#packs': 'You must be in #Chat to download', '#Chat': 'See also #other' });
+    await until(() => session!.store.state.topics['#chat'] !== undefined);
+    await flush();
+    expect(joins()).toEqual(['#packs', '#Chat']);
+  });
+
+  it('does not join a configured channel a second time without its key', async () => {
+    await start({ '#packs': 'join #chat' }, {}, ['#packs', { name: '#chat', key: 'k' }]);
+    await until(() => session!.client.isIn('#chat'));
+    await flush();
+    expect(joins()).toEqual(['#packs', '#chat k']);
+  });
+
+  it('joins only what a live topic change adds', async () => {
+    await start({ '#packs': 'join #chat' });
+    await until(() => session!.client.isIn('#chat'));
+    session!.handleInput('/part #chat');
+    irc!.send(':op!u@h TOPIC #packs :join #chat and #new');
+    await until(() => session!.client.isIn('#new'));
+    await flush();
+    expect(joins()).toEqual(['#packs', '#chat', '#new']);
+  });
+
+  it('joins again when the channel itself is joined again', async () => {
+    await start({ '#packs': 'join #chat' });
+    await until(() => session!.client.isIn('#chat'));
+    session!.handleInput('/part #chat');
+    session!.handleInput('/part #packs');
+    session!.handleInput('/join #packs');
+    await until(() => session!.client.isIn('#chat'));
+    expect(joins()).toEqual(['#packs', '#chat', '#packs', '#chat']);
+  });
+
+  it('requests automatic packs only after joining them', async () => {
+    await start(
+      { '#second': 'join #chat' },
+      { autoGet: [{ bot: 'packbot', packs: [1] }] },
+      ['#packs', '#second'],
+    );
+    await irc!.waitFor(/xdcc send/i);
+    const sent = irc!.received;
+    expect(sent.indexOf('JOIN #chat')).toBeGreaterThan(-1);
+    expect(sent.indexOf('JOIN #chat')).toBeLessThan(sent.findIndex((l) => /xdcc send/i.test(l)));
+  });
+
+  it('still requests automatic packs when a configured channel refuses us', async () => {
+    await start({}, { autoGet: [{ bot: 'packbot', packs: [1] }] }, ['#packs', '#banned']);
+    await irc!.waitFor(/xdcc send/i);
+    expect(session!.store.tail(50).some((l) => /Cannot join #banned/.test(l.text))).toBe(true);
+  });
+});
+
 describe('Session channel topics', () => {
   const TOPIC = 'Packs at https://packs.example.net | no requests';
 
