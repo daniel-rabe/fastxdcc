@@ -8,6 +8,9 @@ Notable changes to fastxdcc. The format follows
 
 ### Fixed
 
+- **Closing the window no longer ends in an error dialog.** Once a page had been
+  opened in the Browse tab, closing the app raised "Object has been destroyed",
+  twice, whether or not anything was downloading.
 - **mIRC formatting codes are no longer shown as litter.** A coloured message
   arrived as `0,1 2 15results found out of 797255`: the control character that
   introduces a colour is invisible, so only its arguments were left on screen.

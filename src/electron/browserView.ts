@@ -377,10 +377,18 @@ export class EmbeddedBrowser {
     this.shown = shouldShow;
   }
 
+  /**
+   * Safe to call once the window has gone, which is the normal case: closing the window
+   * destroys it before its `closed` event runs, and touching `contentView` then throws.
+   */
   destroy(): void {
-    if (!this.view) return;
-    this.window.contentView.removeChildView(this.view);
-    this.view.webContents.close();
+    const view = this.view;
+    if (!view) return;
     this.view = undefined;
+    this.shown = false;
+    if (!this.window.isDestroyed()) this.window.contentView.removeChildView(view);
+    // Typed as always present, but it is gone once the page has been destroyed.
+    const contents = view.webContents as WebContents | undefined;
+    if (contents && !contents.isDestroyed()) contents.close();
   }
 }
